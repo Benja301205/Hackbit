@@ -23,6 +23,11 @@ export default function Gate() {
     return <Navigate to="/mis-grupos" replace />
   }
 
-  // Nothing -> Login
+  // Nothing -> Onboarding (first time) or Login
+  const onboardingDone = localStorage.getItem('onboarding_completed')
+  if (!onboardingDone) {
+    return <Navigate to="/onboarding" replace />
+  }
+
   return <Navigate to="/login" replace />
 }

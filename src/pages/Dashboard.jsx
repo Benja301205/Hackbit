@@ -265,17 +265,17 @@ export default function Dashboard() {
         </section>
 
         {/* ============================
-            Disputas pendientes
+            Votaciones pendientes
         ============================ */}
         {disputasPendientes > 0 && (
           <section className="glass-card p-5 border-amber-500/20 bg-amber-500/5 animate-scaleIn">
             <div className="flex items-center justify-between">
               <div>
                 <h2 className="text-[10px] font-bold text-amber-500 uppercase tracking-[0.2em]">
-                  Disputas
+                  Votaciones
                 </h2>
                 <p className="text-zinc-400 text-xs mt-1">
-                  {disputasPendientes} objeción{disputasPendientes !== 1 ? 'es' : ''}
+                  {disputasPendientes} votación{disputasPendientes !== 1 ? 'es' : ''}
                 </p>
               </div>
               <button

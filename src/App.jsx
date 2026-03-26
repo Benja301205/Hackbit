@@ -10,7 +10,7 @@ import TablaAnual from './pages/TablaAnual.jsx'
 import InfoGrupo from './pages/InfoGrupo.jsx'
 import CompletarHabito from './pages/CompletarHabito.jsx'
 import Actividad from './pages/Actividad.jsx'
-import Disputa from './pages/Disputa.jsx'
+import Onboarding from './pages/Onboarding.jsx'
 import EditarGrupo from './pages/EditarGrupo.jsx'
 import MisGrupos from './pages/MisGrupos.jsx'
 import Notificaciones from './pages/Notificaciones.jsx'
@@ -23,6 +23,7 @@ function App() {
       <div key={location.pathname} className="page-enter">
         <Routes location={location}>
           {/* Public routes */}
+          <Route path="/onboarding" element={<Onboarding />} />
           <Route path="/" element={<Gate />} />
           <Route path="/login" element={<Login />} />
           <Route path="/signup" element={<Signup />} />
@@ -37,7 +38,7 @@ function App() {
             <Route path="/grupo" element={<InfoGrupo />} />
             <Route path="/completar/:habitoId" element={<CompletarHabito />} />
             <Route path="/actividad" element={<Actividad />} />
-            <Route path="/disputa/:disputaId" element={<Disputa />} />
+
             <Route path="/editar-grupo" element={<EditarGrupo />} />
             <Route path="/notificaciones" element={<Notificaciones />} />
           </Route>

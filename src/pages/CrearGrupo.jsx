@@ -1,7 +1,15 @@
 import { useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { supabase } from '../lib/supabase'
-import { generateInviteCode, calcularFechasRonda, PUNTOS_POR_NIVEL } from '../lib/utils'
+import { generateInviteCode, calcularFechasRonda } from '../lib/utils'
+import { HABITOS_PREDETERMINADOS } from '../constants/habitosPredeterminados'
+import ConfigurarHabitoModal from '../components/ConfigurarHabitoModal'
+
+const pointsToLevel = (points) => {
+  if (points >= 30) return 1
+  if (points >= 20) return 2
+  return 3
+}
 
 export default function CrearGrupo() {
   const navigate = useNavigate()
@@ -11,7 +19,11 @@ export default function CrearGrupo() {
     return saved || ''
   })
   const [nombreGrupo, setNombreGrupo] = useState('')
-  const [habitos, setHabitos] = useState([{ name: '', level: 1 }])
+  const [habitosConfigurados, setHabitosConfigurados] = useState([])
+  const [habitoSeleccionadoParaConfig, setHabitoSeleccionadoParaConfig] = useState(null)
+  const [habitosCustom, setHabitosCustom] = useState([])
+  const [mostrarCustom, setMostrarCustom] = useState(false)
+  const [nuevoHabito, setNuevoHabito] = useState({ name: '', icon: '', points: 20 })
   const [premio, setPremio] = useState('')
   const [premioAnual, setPremioAnual] = useState('')
   const [period, setPeriod] = useState('weekly')
@@ -22,28 +34,26 @@ export default function CrearGrupo() {
   const [grupoCreado, setGrupoCreado] = useState(null)
   const [copiado, setCopiado] = useState(false)
 
-  const agregarHabito = () => {
-    setHabitos([...habitos, { name: '', level: 1 }])
-  }
-
-  const actualizarHabito = (index, field, value) => {
-    const nuevos = [...habitos]
-    nuevos[index] = { ...nuevos[index], [field]: value }
-    setHabitos(nuevos)
-  }
-
-  const eliminarHabito = (index) => {
-    if (habitos.length <= 1) return
-    setHabitos(habitos.filter((_, i) => i !== index))
-  }
+  const yaAgregado = (habitoId) => habitosConfigurados.some(h => h.id === habitoId)
 
   const formValido = () => {
+    const todosLosHabitos = [...habitosConfigurados, ...habitosCustom]
     return (
       apodo.trim() &&
       nombreGrupo.trim() &&
       premio.trim() &&
-      habitos.every((h) => h.name.trim())
+      todosLosHabitos.length > 0
     )
+  }
+
+  const getConfigLabel = (habito) => {
+    if (habito.config_mode !== 'advanced' || !habito.config_value) return null
+    const cv = habito.config_value
+    if (cv.distancia) return `${cv.distancia} km`
+    if (cv.tiempo) return `${cv.tiempo} min`
+    if (cv.veces_por_semana) return `${cv.veces_por_semana}x/semana`
+    if (cv.cantidad) return `${cv.cantidad} ${habito.modoAvanzado?.unidad || ''}`
+    return null
   }
 
   const handleCrear = async () => {
@@ -54,7 +64,6 @@ export default function CrearGrupo() {
     try {
       // 1. Crear grupo con código único
       let inviteCode = generateInviteCode()
-      // Verificar que no exista (poco probable pero por las dudas)
       const { data: existente } = await supabase
         .from('groups')
         .select('id')
@@ -76,7 +85,7 @@ export default function CrearGrupo() {
 
       if (errorGrupo) throw errorGrupo
 
-      // 2. Crear usuario con session_token (reutilizar si existe)
+      // 2. Crear usuario con session_token
       const existingToken = localStorage.getItem('session_token')
       const sessionToken = existingToken || crypto.randomUUID()
       const { data: usuario, error: errorUsuario } = await supabase
@@ -91,19 +100,41 @@ export default function CrearGrupo() {
 
       if (errorUsuario) throw errorUsuario
 
-      // Actualizar created_by del grupo
       await supabase.from('groups').update({ created_by: usuario.id }).eq('id', grupo.id)
 
-      // 3. Crear hábitos
-      const { error: errorHabitos } = await supabase
+      // 3. Crear hábitos (configurados + custom)
+      const todosLosHabitos = [...habitosConfigurados, ...habitosCustom]
+
+      // Intentar con columnas avanzadas, si falla (migración no aplicada) usar solo las básicas
+      let errorHabitos
+      const { error: errAdvanced } = await supabase
         .from('habits')
         .insert(
-          habitos.map((h) => ({
+          todosLosHabitos.map((h) => ({
             group_id: grupo.id,
             name: h.name.trim(),
-            level: h.level,
+            level: pointsToLevel(h.points),
+            config_mode: h.config_mode || 'basic',
+            config_type: h.config_type || null,
+            config_value: h.config_value || null,
           }))
         )
+
+      if (errAdvanced && errAdvanced.message?.includes('config_mode')) {
+        // Migración 009 no aplicada, insertar solo columnas básicas
+        const { error: errBasic } = await supabase
+          .from('habits')
+          .insert(
+            todosLosHabitos.map((h) => ({
+              group_id: grupo.id,
+              name: h.name.trim(),
+              level: pointsToLevel(h.points),
+            }))
+          )
+        errorHabitos = errBasic
+      } else {
+        errorHabitos = errAdvanced
+      }
 
       if (errorHabitos) throw errorHabitos
 
@@ -158,10 +189,7 @@ export default function CrearGrupo() {
   }
 
   // ============================
-  // Pantalla post-creación: mostrar código
-  // ============================
-  // ============================
-  // Pantalla post-creación: mostrar código
+  // Pantalla post-creación
   // ============================
   if (grupoCreado) {
     return (
@@ -256,61 +284,109 @@ export default function CrearGrupo() {
             />
           </div>
 
-          {/* Hábitos */}
+          {/* Hábitos predeterminados */}
           <div>
             <label className="block text-xs font-bold text-zinc-500 uppercase tracking-widest mb-3 ml-1">
-              Hábitos
+              Hábitos del grupo
             </label>
-            <div className="space-y-4">
-              {habitos.map((habito, index) => (
-                <div
-                  key={index}
-                  className="glass-card p-4 space-y-3 stagger-item"
-                  style={{ '--i': index }}
+
+            <p className="text-sm text-zinc-400 mb-3">
+              Seleccioná un hábito para configurarlo
+            </p>
+
+            <div className="grid grid-cols-2 gap-2 mb-4">
+              {HABITOS_PREDETERMINADOS.map(h => (
+                <button
+                  key={h.id}
+                  onClick={() => !yaAgregado(h.id) && setHabitoSeleccionadoParaConfig(h)}
+                  disabled={yaAgregado(h.id)}
+                  className={`p-3 rounded-xl border-2 text-left transition-all ${
+                    yaAgregado(h.id)
+                      ? 'border-emerald-500/30 bg-emerald-500/5 opacity-50 cursor-not-allowed'
+                      : 'border-zinc-700 bg-zinc-900/50 hover:border-emerald-500/30'
+                  }`}
                 >
-                  <div className="flex items-center gap-3">
-                    <input
-                      type="text"
-                      value={habito.name}
-                      onChange={(e) =>
-                        actualizarHabito(index, 'name', e.target.value)
-                      }
-                      placeholder="Nombre del hábito"
-                      className="flex-1 py-3 px-4 bg-zinc-900/50 border border-white/10 rounded-xl focus:border-emerald-500/50 focus:outline-none text-white placeholder-zinc-700 text-sm transition-colors"
-                    />
-                    {habitos.length > 1 && (
-                      <button
-                        onClick={() => eliminarHabito(index)}
-                        className="text-zinc-600 hover:text-red-500 p-2 transition-colors"
-                      >
-                        ✕
-                      </button>
-                    )}
+                  <div className="flex items-center gap-2 mb-1">
+                    <span className="text-2xl">{h.icon}</span>
+                    <span className="font-semibold text-sm text-white">{h.name}</span>
                   </div>
-                  <div className="flex gap-2">
-                    {[1, 2, 3].map((nivel) => (
-                      <button
-                        key={nivel}
-                        onClick={() => actualizarHabito(index, 'level', nivel)}
-                        className={`flex-1 py-2 rounded-lg text-xs font-bold uppercase tracking-wider transition-all ${habito.level === nivel
-                            ? 'bg-emerald-500 text-black shadow-[0_0_10px_rgba(16,185,129,0.4)]'
-                            : 'bg-zinc-800 text-zinc-500 hover:bg-zinc-700'
-                          }`}
-                      >
-                        Nv.{nivel} ({PUNTOS_POR_NIVEL[nivel]})
-                      </button>
-                    ))}
-                  </div>
-                </div>
+                  <p className="text-xs text-zinc-500">
+                    {h.modoAvanzado ? 'Configurable' : `${h.points} pts`}
+                  </p>
+                </button>
               ))}
             </div>
+
             <button
-              onClick={agregarHabito}
-              className="mt-4 w-full py-3 border border-dashed border-zinc-700 hover:border-emerald-500/50 rounded-xl text-zinc-500 hover:text-emerald-500 text-sm font-medium transition-colors uppercase tracking-widest"
+              onClick={() => setMostrarCustom(true)}
+              className="w-full border-2 border-dashed border-zinc-700 hover:border-emerald-500/50 p-3 rounded-xl text-zinc-500 hover:text-emerald-500 font-semibold text-sm transition-colors"
             >
-              + Agregar hábito
+              + Agregar hábito personalizado
             </button>
           </div>
+
+          {/* Hábitos configurados */}
+          {(habitosConfigurados.length > 0 || habitosCustom.length > 0) && (
+            <div>
+              <label className="block text-xs font-bold text-zinc-500 uppercase tracking-widest mb-3 ml-1">
+                Hábitos agregados
+              </label>
+
+              {habitosConfigurados.length === 0 && habitosCustom.length === 0 ? (
+                <p className="text-sm text-zinc-600">
+                  Todavía no agregaste ningún hábito.
+                </p>
+              ) : (
+                <div className="space-y-2">
+                  {habitosConfigurados.map((habito, i) => (
+                    <div
+                      key={i}
+                      className="flex items-center justify-between p-3 bg-emerald-500/5 border border-emerald-500/20 rounded-xl"
+                    >
+                      <div className="flex items-center gap-3">
+                        <span className="text-2xl">{habito.icon}</span>
+                        <div>
+                          <p className="font-bold text-sm text-white">{habito.name}</p>
+                          {getConfigLabel(habito) && (
+                            <p className="text-xs text-zinc-400">{getConfigLabel(habito)}</p>
+                          )}
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-3">
+                        <span className="text-emerald-500 font-bold text-sm">
+                          {habito.points} pts
+                        </span>
+                        <button
+                          onClick={() => setHabitosConfigurados(prev => prev.filter((_, idx) => idx !== i))}
+                          className="text-red-500 text-sm"
+                        >
+                          ✕
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+
+                  {habitosCustom.map((h, i) => (
+                    <div key={`custom-${i}`} className="flex items-center justify-between p-3 bg-purple-500/5 border border-purple-500/20 rounded-xl">
+                      <div className="flex items-center gap-3">
+                        <span className="text-2xl">{h.icon || '⭐'}</span>
+                        <p className="font-bold text-sm text-white">{h.name}</p>
+                      </div>
+                      <div className="flex items-center gap-3">
+                        <span className="text-purple-400 font-bold text-sm">{h.points} pts</span>
+                        <button
+                          onClick={() => setHabitosCustom(prev => prev.filter((_, idx) => idx !== i))}
+                          className="text-red-500 text-sm"
+                        >
+                          ✕
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
 
           {/* Premio por ronda */}
           <div>
@@ -375,6 +451,85 @@ export default function CrearGrupo() {
           </button>
         </div>
       </div>
+
+      {/* Modal configurar hábito predeterminado */}
+      {habitoSeleccionadoParaConfig && (
+        <ConfigurarHabitoModal
+          habito={habitoSeleccionadoParaConfig}
+          onConfirmar={(habitoConfig) => {
+            setHabitosConfigurados(prev => [...prev, habitoConfig])
+            setHabitoSeleccionadoParaConfig(null)
+          }}
+          onCancelar={() => setHabitoSeleccionadoParaConfig(null)}
+        />
+      )}
+
+      {/* Modal hábito personalizado */}
+      {mostrarCustom && (
+        <div className="fixed inset-0 bg-black/60 flex items-center justify-center z-50 p-6 backdrop-blur-sm">
+          <div className="glass-card max-w-md w-full p-6">
+            <h3 className="text-xl font-bold mb-4 text-white">Agregar hábito personalizado</h3>
+
+            <div className="space-y-3">
+              <div>
+                <label className="text-sm font-semibold text-zinc-400">Nombre</label>
+                <input
+                  type="text"
+                  value={nuevoHabito.name}
+                  onChange={(e) => setNuevoHabito({...nuevoHabito, name: e.target.value})}
+                  placeholder="Ej: Tocar guitarra"
+                  className="w-full p-3 bg-zinc-900/50 border border-white/10 rounded-xl mt-1 text-white placeholder-zinc-700 focus:border-emerald-500/50 focus:outline-none transition-colors"
+                />
+              </div>
+
+              <div>
+                <label className="text-sm font-semibold text-zinc-400">Emoji</label>
+                <input
+                  type="text"
+                  value={nuevoHabito.icon}
+                  onChange={(e) => setNuevoHabito({...nuevoHabito, icon: e.target.value})}
+                  placeholder="🎸"
+                  className="w-full p-3 bg-zinc-900/50 border border-white/10 rounded-xl mt-1 text-white placeholder-zinc-700 focus:border-emerald-500/50 focus:outline-none transition-colors"
+                />
+              </div>
+
+              <div>
+                <label className="text-sm font-semibold text-zinc-400">Puntos</label>
+                <select
+                  value={nuevoHabito.points}
+                  onChange={(e) => setNuevoHabito({...nuevoHabito, points: parseInt(e.target.value)})}
+                  className="w-full p-3 bg-zinc-900/50 border border-white/10 rounded-xl mt-1 text-white focus:border-emerald-500/50 focus:outline-none transition-colors"
+                >
+                  <option value={10}>10 puntos (fácil)</option>
+                  <option value={20}>20 puntos (medio)</option>
+                  <option value={30}>30 puntos (difícil)</option>
+                </select>
+              </div>
+            </div>
+
+            <div className="flex gap-3 mt-6">
+              <button
+                onClick={() => setMostrarCustom(false)}
+                className="flex-1 py-3 rounded-xl border-2 border-zinc-700 font-semibold text-zinc-400 hover:border-zinc-500 transition-colors"
+              >
+                Cancelar
+              </button>
+              <button
+                onClick={() => {
+                  if (!nuevoHabito.name.trim()) return
+                  setHabitosCustom([...habitosCustom, { ...nuevoHabito, config_mode: 'basic' }])
+                  setNuevoHabito({ name: '', icon: '', points: 20 })
+                  setMostrarCustom(false)
+                }}
+                disabled={!nuevoHabito.name.trim()}
+                className="flex-1 py-3 rounded-xl bg-emerald-500 text-black font-semibold disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
+              >
+                Agregar
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   )
 }

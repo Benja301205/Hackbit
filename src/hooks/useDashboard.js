@@ -56,13 +56,25 @@ export function useDashboard(user) {
 
     // Cargar completions de la ronda para ranking
     if (ronda) {
-      const { data: completions } = await supabase
+      let { data: completions } = await supabase
         .from('completions')
-        .select('*, habits(level)')
+        .select('*, habits(level, config_mode, config_value)')
         .eq('status', 'approved')
         .gte('date', ronda.start_date)
         .lte('date', ronda.end_date)
         .in('user_id', usuarios.map((u) => u.id))
+
+      // Fallback si columnas avanzadas no existen
+      if (!completions) {
+        const { data: fallback } = await supabase
+          .from('completions')
+          .select('*, habits(level)')
+          .eq('status', 'approved')
+          .gte('date', ronda.start_date)
+          .lte('date', ronda.end_date)
+          .in('user_id', usuarios.map((u) => u.id))
+        completions = fallback
+      }
 
       // Calcular puntos por usuario
       const puntosPorUsuario = {}
@@ -72,7 +84,10 @@ export function useDashboard(user) {
 
       ;(completions || []).forEach((c) => {
         if (puntosPorUsuario[c.user_id] && c.habits) {
-          puntosPorUsuario[c.user_id].puntos += PUNTOS_POR_NIVEL[c.habits.level] || 0
+          const pts = (c.habits.config_mode === 'advanced' && c.habits.config_value?.points)
+            ? c.habits.config_value.points
+            : PUNTOS_POR_NIVEL[c.habits.level] || 0
+          puntosPorUsuario[c.user_id].puntos += pts
         }
       })
 
@@ -98,35 +113,40 @@ export function useDashboard(user) {
     })
     setMisCompletions(completionMap)
 
-    // Disputas pendientes (donde el usuario necesita defenderse)
-    const { data: misCompletionsIds } = await supabase
-      .from('completions')
-      .select('id')
-      .eq('user_id', user.id)
+    // Votaciones pendientes (donde el usuario puede votar)
+    const userIds = usuarios.map((u) => u.id)
+    const { data: allPendingVotes } = await supabase
+      .from('vote_requests')
+      .select('id, completions(user_id)')
+      .eq('status', 'pending')
 
-    if (misCompletionsIds && misCompletionsIds.length > 0) {
-      const { count } = await supabase
-        .from('disputes')
-        .select('*', { count: 'exact', head: true })
-        .in('completion_id', misCompletionsIds.map(c => c.id))
-        .is('resolution', null)
-        .is('defense_text', null)
-
-      setDisputasPendientes(count || 0)
-    } else {
-      setDisputasPendientes(0)
-    }
+    const pendingForUser = (allPendingVotes || []).filter(vr =>
+      vr.completions && vr.completions.user_id !== user.id &&
+      userIds.includes(vr.completions.user_id)
+    )
+    setDisputasPendientes(pendingForUser.length)
 
     // Actividad reciente del grupo (últimas 20 completions)
-    const userIds = usuarios.map((u) => u.id)
     if (userIds.length > 0) {
-      const { data: actividad } = await supabase
+      let { data: actividad } = await supabase
         .from('completions')
-        .select('*, habits(name, level), users(nickname)')
+        .select('*, habits(name, level, config_mode, config_value), users(nickname)')
         .in('user_id', userIds)
-        .in('status', ['approved', 'disputed'])
+        .eq('status', 'approved')
         .order('created_at', { ascending: false })
         .limit(20)
+
+      // Fallback si columnas avanzadas no existen
+      if (!actividad) {
+        const { data: fallback } = await supabase
+          .from('completions')
+          .select('*, habits(name, level), users(nickname)')
+          .in('user_id', userIds)
+          .eq('status', 'approved')
+          .order('created_at', { ascending: false })
+          .limit(20)
+        actividad = fallback
+      }
 
       setActividadReciente(actividad || [])
     }

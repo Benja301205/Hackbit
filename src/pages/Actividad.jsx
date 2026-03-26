@@ -1,9 +1,10 @@
 import { useState, useEffect } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { useSession } from '../hooks/useSession'
+import { useVotacion } from '../hooks/useVotacion'
 import { supabase } from '../lib/supabase'
 import { PUNTOS_POR_NIVEL } from '../lib/utils'
-import { sendPushNotification } from '../lib/push'
+import { VotacionModal } from '../components/VotacionModal'
 import BottomNav from '../components/BottomNav'
 
 export default function Actividad() {
@@ -11,15 +12,23 @@ export default function Actividad() {
   const { user, loading: loadingSession } = useSession()
 
   const [completions, setCompletions] = useState([])
-  const [disputas, setDisputas] = useState({})
+  const [voteRequests, setVoteRequests] = useState({})
   const [loading, setLoading] = useState(true)
   const [objetando, setObjetando] = useState(null)
   const [textoObjecion, setTextoObjecion] = useState('')
   const [enviando, setEnviando] = useState(false)
 
-  // Nuevo estado para la vista minimizada (modal)
+  // Modal de detalle
   const [selectedCompletion, setSelectedCompletion] = useState(null)
   const [closing, setClosing] = useState(false)
+
+  // Hook de votación
+  const {
+    votacionesPendientes,
+    solicitarVotacion,
+    votar,
+    cargarVotacionesPendientes
+  } = useVotacion(user?.group_id, user?.id)
 
   useEffect(() => {
     if (!loadingSession && !user) {
@@ -47,13 +56,25 @@ export default function Actividad() {
     const nickMap = {}
     usuarios.forEach((u) => { nickMap[u.id] = u.nickname })
 
-    const { data: comps } = await supabase
+    let { data: comps } = await supabase
       .from('completions')
-      .select('*, habits(name, level)')
+      .select('*, habits(name, level, config_mode, config_value)')
       .in('user_id', userIds)
-      .in('status', ['approved', 'disputed'])
+      .eq('status', 'approved')
       .order('created_at', { ascending: false })
       .limit(50)
+
+    // Fallback si las columnas avanzadas no existen
+    if (!comps) {
+      const { data: fallback } = await supabase
+        .from('completions')
+        .select('*, habits(name, level)')
+        .in('user_id', userIds)
+        .eq('status', 'approved')
+        .order('created_at', { ascending: false })
+        .limit(50)
+      comps = fallback
+    }
 
     const lista = (comps || []).map((c) => ({
       ...c,
@@ -62,18 +83,18 @@ export default function Actividad() {
 
     setCompletions(lista)
 
-    // Cargar disputas existentes para estas completions
+    // Cargar vote_requests existentes para estas completions
     if (lista.length > 0) {
-      const { data: disputasData } = await supabase
-        .from('disputes')
+      const { data: voteRequestsData } = await supabase
+        .from('vote_requests')
         .select('*')
         .in('completion_id', lista.map(c => c.id))
 
-      const disputaMap = {}
-        ; (disputasData || []).forEach((d) => {
-          disputaMap[d.completion_id] = d
-        })
-      setDisputas(disputaMap)
+      const vrMap = {}
+      ;(voteRequestsData || []).forEach((vr) => {
+        vrMap[vr.completion_id] = vr
+      })
+      setVoteRequests(vrMap)
     }
 
     setLoading(false)
@@ -83,28 +104,21 @@ export default function Actividad() {
     if (!textoObjecion.trim()) return
     setEnviando(true)
 
-    const { data, error } = await supabase
-      .from('disputes')
-      .insert({
-        completion_id: completionId,
-        disputed_by: user.id,
-        objection_text: textoObjecion.trim(),
-      })
-      .select()
-      .single()
+    try {
+      await solicitarVotacion(completionId, textoObjecion.trim())
 
-    if (!error && data) {
-      setDisputas((prev) => ({ ...prev, [completionId]: data }))
-      // Actualizar status de la completion a 'disputed'
-      await supabase
-        .from('completions')
-        .update({ status: 'disputed' })
-        .eq('id', completionId)
-      // Notificar al dueño de la foto
-      const comp = completions.find((c) => c.id === completionId)
-      if (comp) {
-        await sendPushNotification([comp.user_id], 'Hackbit', `${user.nickname} cuestionó tu evidencia 👀`)
+      // Actualizar mapa local de vote_requests
+      const { data: newVr } = await supabase
+        .from('vote_requests')
+        .select('*')
+        .eq('completion_id', completionId)
+        .maybeSingle()
+
+      if (newVr) {
+        setVoteRequests((prev) => ({ ...prev, [completionId]: newVr }))
       }
+    } catch (err) {
+      alert(err.message)
     }
 
     setObjetando(null)
@@ -121,7 +135,6 @@ export default function Actividad() {
 
     let dateLabel = date.toLocaleDateString('es-AR')
 
-    // Comparar solo fechas (sin hora)
     const isToday = date.getDate() === today.getDate() &&
       date.getMonth() === today.getMonth() &&
       date.getFullYear() === today.getFullYear()
@@ -138,8 +151,6 @@ export default function Actividad() {
     return acc
   }, {})
 
-  // Ordenar las keys de fechas (si 'Hoy' -> primero, luego 'Ayer', luego fechas)
-  // Como vienen ordenados por created_at desc, el orden de inserción debería respetar el orden cronológico inverso
   const dateKeys = Object.keys(groupedCompletions)
 
   if (loadingSession || loading) {
@@ -195,7 +206,7 @@ export default function Actividad() {
         </div>
       )}
 
-      {/* Modal Minimizado */}
+      {/* Modal Detalle */}
       {selectedCompletion && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 px-6 backdrop-blur-sm modal-overlay"
           onClick={() => {
@@ -232,8 +243,8 @@ export default function Actividad() {
               {(() => {
                 const completion = selectedCompletion
                 const esMio = completion.user_id === user.id
-                const disputaExistente = disputas[completion.id]
-                const puedeObjetar = !esMio && !disputaExistente
+                const vrExistente = voteRequests[completion.id]
+                const puedeObjetar = !esMio && !vrExistente
 
                 return (
                   <>
@@ -249,24 +260,38 @@ export default function Actividad() {
                     <p className="text-sm font-medium mb-0.5">
                       {completion.habits?.name}
                     </p>
-                    <p className="text-xs text-gray-500 mb-4">
-                      Nivel {completion.habits?.level} · {PUNTOS_POR_NIVEL[completion.habits?.level]} puntos
+                    <p className="text-xs text-gray-500 mb-2">
+                      {completion.habits?.config_mode === 'advanced' && completion.habits?.config_value?.points
+                        ? `${completion.habits.config_value.points} puntos`
+                        : `Nivel ${completion.habits?.level} · ${PUNTOS_POR_NIVEL[completion.habits?.level]} puntos`}
                     </p>
 
-                    {/* Estado de disputa */}
-                    {disputaExistente && (
-                      <button
-                        onClick={() => navigate(`/disputa/${disputaExistente.id}`)}
-                        className="w-full py-2.5 bg-amber-50 hover:bg-amber-100 text-amber-700 text-sm font-medium rounded-xl transition-colors mb-2"
-                      >
-                        {disputaExistente.resolution
-                          ? `Disputa resuelta: ${disputaExistente.resolution === 'accepted' ? 'Aceptada' : 'Rechazada'}`
-                          : disputaExistente.defense_text
-                            ? 'Disputa: esperando resolución'
-                            : disputaExistente.disputed_by === user.id
-                              ? 'Disputa: esperando defensa'
-                              : 'Disputa: necesitás defenderte'}
-                      </button>
+                    {/* Valor completado (modo avanzado) */}
+                    {completion.completion_value?.valor && (
+                      <div className="bg-purple-50 border border-purple-200 p-2 rounded-lg mb-2">
+                        <p className="text-xs font-semibold text-purple-700">
+                          Completó: {completion.completion_value.valor}
+                          {completion.habits?.config_value?.distancia && ' km'}
+                          {completion.habits?.config_value?.tiempo && ' min'}
+                        </p>
+                      </div>
+                    )}
+
+                    {/* Estado de votación */}
+                    {vrExistente && (
+                      <div className={`w-full py-2.5 text-sm font-medium rounded-xl text-center mb-2 ${
+                        vrExistente.status === 'approved'
+                          ? 'bg-emerald-50 text-emerald-700'
+                          : vrExistente.status === 'rejected'
+                            ? 'bg-red-50 text-red-700'
+                            : 'bg-amber-50 text-amber-700'
+                      }`}>
+                        {vrExistente.status === 'approved'
+                          ? 'Votación: Aprobada'
+                          : vrExistente.status === 'rejected'
+                            ? 'Votación: Rechazada'
+                            : 'Votación en curso'}
+                      </div>
                     )}
 
                     {/* Botón objetar */}
@@ -275,7 +300,7 @@ export default function Actividad() {
                         onClick={() => setObjetando(completion.id)}
                         className="w-full py-2.5 bg-red-50 hover:bg-red-100 text-red-600 text-sm font-medium rounded-xl transition-colors"
                       >
-                        Objetar
+                        Objetar foto
                       </button>
                     )}
 
@@ -316,6 +341,16 @@ export default function Actividad() {
             </div>
           </div>
         </div>
+      )}
+
+      {/* Modal de votación grupal */}
+      {votacionesPendientes.length > 0 && !selectedCompletion && (
+        <VotacionModal
+          voteRequest={votacionesPendientes[0]}
+          onClose={() => cargarVotacionesPendientes()}
+          onVotar={votar}
+          user={user}
+        />
       )}
 
       <BottomNav />

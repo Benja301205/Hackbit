@@ -23,6 +23,7 @@ export default function CompletarHabito() {
   const [animateStamp, setAnimateStamp] = useState(false)
   const [procesando, setProcesando] = useState(false)
 
+  const [valorCompletado, setValorCompletado] = useState('')
   const [enviando, setEnviando] = useState(false)
   const [error, setError] = useState(null)
 
@@ -105,15 +106,33 @@ export default function CompletarHabito() {
         .getPublicUrl(filePath)
 
       // Crear completion
-      const { error: insertErr } = await supabase
+      const completionData = {
+        habit_id: habito.id,
+        user_id: user.id,
+        photo_url: urlData.publicUrl,
+        status: 'approved',
+        date: hoy,
+      }
+
+      if (habito.config_mode === 'advanced' && valorCompletado) {
+        completionData.completion_value = { valor: parseFloat(valorCompletado) }
+      }
+
+      let insertErr
+      const { error: err1 } = await supabase
         .from('completions')
-        .insert({
-          habit_id: habito.id,
-          user_id: user.id,
-          photo_url: urlData.publicUrl,
-          status: 'approved',
-          date: hoy,
-        })
+        .insert(completionData)
+
+      if (err1 && err1.message?.includes('completion_value')) {
+        // Migración no aplicada, insertar sin completion_value
+        const { completion_value, ...basicData } = completionData
+        const { error: err2 } = await supabase
+          .from('completions')
+          .insert(basicData)
+        insertErr = err2
+      } else {
+        insertErr = err1
+      }
 
       if (insertErr) throw insertErr
 
@@ -171,9 +190,66 @@ export default function CompletarHabito() {
         <div className="bg-white rounded-2xl shadow-sm border border-gray-100 p-4 mb-6">
           <p className="text-lg font-semibold">{habito.name}</p>
           <p className="text-sm text-gray-500">
-            Nivel {habito.level} · {PUNTOS_POR_NIVEL[habito.level]} puntos
+            {habito.config_mode === 'advanced' && habito.config_value?.points
+              ? `${habito.config_value.points} puntos`
+              : `Nivel ${habito.level} · ${PUNTOS_POR_NIVEL[habito.level]} puntos`}
           </p>
+          {habito.config_mode === 'advanced' && habito.config_value && (
+            <p className="text-xs text-purple-600 mt-1">
+              Meta: {habito.config_value.distancia && `${habito.config_value.distancia} km`}
+              {habito.config_value.tiempo && `${habito.config_value.tiempo} min`}
+              {habito.config_value.cantidad && `${habito.config_value.cantidad}`}
+              {habito.config_value.veces_por_semana && `${habito.config_value.veces_por_semana}x/semana`}
+            </p>
+          )}
         </div>
+
+        {/* Tracking avanzado */}
+        {habito.config_mode === 'advanced' && habito.config_value && !habito.config_value.veces_por_semana && (
+          <div className="bg-white rounded-2xl shadow-sm border border-gray-100 p-4 mb-6">
+            <h3 className="font-bold mb-3 text-sm">¿Cuánto completaste?</h3>
+            <div className="flex items-center gap-3">
+              <input
+                type="number"
+                step="0.1"
+                value={valorCompletado}
+                onChange={(e) => setValorCompletado(e.target.value)}
+                placeholder={
+                  habito.config_value.distancia
+                    ? `Meta: ${habito.config_value.distancia} km`
+                    : habito.config_value.tiempo
+                      ? `Meta: ${habito.config_value.tiempo} min`
+                      : 'Valor'
+                }
+                className="flex-1 p-3 border-2 border-gray-200 rounded-xl text-lg font-bold focus:border-emerald-500/50 focus:outline-none"
+              />
+              <span className="text-gray-500 font-semibold text-sm">
+                {habito.config_value.distancia && 'km'}
+                {habito.config_value.tiempo && 'min'}
+                {habito.config_value.cantidad && (habito.config_value.unidad || '')}
+              </span>
+            </div>
+
+            {valorCompletado && (() => {
+              const meta = habito.config_value.distancia || habito.config_value.tiempo || habito.config_value.cantidad
+              const valor = parseFloat(valorCompletado)
+              const cumplido = valor >= meta
+              return (
+                <div className={`mt-3 p-3 rounded-xl ${
+                  cumplido
+                    ? 'bg-emerald-50 border border-emerald-200'
+                    : 'bg-yellow-50 border border-yellow-200'
+                }`}>
+                  <p className={`text-sm font-semibold ${cumplido ? 'text-emerald-700' : 'text-yellow-700'}`}>
+                    {cumplido
+                      ? `¡Cumpliste la meta! ${habito.config_value.points} puntos`
+                      : `No llegaste a la meta. Sumás puntos parciales.`}
+                  </p>
+                </div>
+              )
+            })()}
+          </div>
+        )}
 
         {error && (
           <div className="bg-red-50 text-red-600 p-3 rounded-xl mb-4 text-sm animate-error">

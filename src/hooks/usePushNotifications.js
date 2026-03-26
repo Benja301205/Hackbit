@@ -35,6 +35,19 @@ export function usePushNotifications(userId) {
 
   async function subscribe() {
     if (!VAPID_PUBLIC_KEY) return
+
+    let granted = false
+    if ('Notification' in window) {
+      if (Notification.permission === 'granted') {
+        granted = true
+      } else if (Notification.permission !== 'denied') {
+        const permission = await Notification.requestPermission()
+        granted = permission === 'granted'
+      }
+    }
+
+    if (!granted) return
+
     setLoading(true)
     try {
       const reg = await navigator.serviceWorker.ready
